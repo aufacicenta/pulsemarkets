@@ -4,3 +4,5 @@
 export type { Market } from "./Market";
 export * as factories from "./factories";
 export { Market__factory } from "./factories/Market__factory";
+export { EvmMarketContract } from "./contract";
+export * from "./market.types";

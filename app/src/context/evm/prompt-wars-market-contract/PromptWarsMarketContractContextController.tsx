@@ -1,10 +1,9 @@
-import React, { useState } from "react";
-import { Signer, ethers } from "ethers";
-import { useAccount, Address } from "wagmi";
+import React, { useState, useEffect, useCallback } from "react";
+import { ethers } from "ethers";
+import { useAccount } from "wagmi";
 import { useRouter } from "next/router";
-import { getContract, writeContract } from "@wagmi/core";
 
-import { Market, Market__factory } from "providers/evm/contracts/prompt-wars";
+import { EvmMarketContract } from "providers/evm/contracts/prompt-wars/contract";
 import { useRoutes } from "hooks/useRoutes/useRoutes";
 import { useToastContext } from "hooks/useToastContext/useToastContext";
 import { Typography } from "ui/typography/Typography";
@@ -18,32 +17,35 @@ import {
   PromptWarsMarketContractContextContextActions,
   zeroXaddress,
   PromptWarsMarketContractStatus,
+  Player,
 } from "./PromptWarsMarketContractContext.types";
+import { EvmMarketContractStatus } from "providers/evm/contracts/prompt-wars/market.types";
 
-const deploy = async (
-  signer: Signer,
-  market: Market.MarketDataStruct,
-  management: Market.ManagementStruct,
-  collateralToken: Market.CollateralTokenStruct,
-) => {
-  const contract = new Market__factory(signer);
-
-  const PromptWarsMarketContract = await contract.deploy(market, management, collateralToken);
-
-  if (PromptWarsMarketContract.deploymentTransaction()) {
-    await PromptWarsMarketContract.deploymentTransaction()!.wait();
-  }
-
-  return PromptWarsMarketContract;
+const toPlayer = (p?: { id: string; prompt: string; outputImgUri: string; result: string; balance: bigint }): Player | undefined => {
+  if (!p) return undefined;
+  return {
+    id: p.id as zeroXaddress,
+    prompt: p.prompt,
+    outputImgUri: p.outputImgUri,
+    result: p.result,
+    balance: p.balance,
+  };
 };
 
-const connect = async (address: string, provider: ethers.Signer | ethers.Provider) => {
-  const contract = new ethers.Contract(address, Market__factory.abi, provider) as unknown as Market;
-
-  return contract;
+const toMarketStatus = (status: EvmMarketContractStatus): PromptWarsMarketContractStatus => {
+  const map: Record<EvmMarketContractStatus, PromptWarsMarketContractStatus> = {
+    [EvmMarketContractStatus.LOADING]: PromptWarsMarketContractStatus.LOADING,
+    [EvmMarketContractStatus.OPEN]: PromptWarsMarketContractStatus.OPEN,
+    [EvmMarketContractStatus.REVEALING]: PromptWarsMarketContractStatus.REVEALING,
+    [EvmMarketContractStatus.RESOLVING]: PromptWarsMarketContractStatus.RESOLVING,
+    [EvmMarketContractStatus.RESOLVED]: PromptWarsMarketContractStatus.RESOLVED,
+    [EvmMarketContractStatus.UNRESOLVED]: PromptWarsMarketContractStatus.UNRESOLVED,
+    [EvmMarketContractStatus.CLOSED]: PromptWarsMarketContractStatus.CLOSED,
+  };
+  return map[status];
 };
 
-let marketContract: Market;
+let marketContract: EvmMarketContract;
 
 export const PromptWarsMarketContractContextController = ({
   marketId,
@@ -81,61 +83,13 @@ export const PromptWarsMarketContractContextController = ({
     }
   };
 
-  const getPlayer = async (playerId?: zeroXaddress) => {
-    if (!playerId) {
-      return undefined;
-    }
-
-    try {
-      const contract = getContract({
-        address: marketId as Address,
-        abi: Market__factory.abi,
-      });
-
-      const player = await contract.read.get_player([playerId as Address]);
-
-      return {
-        ...player,
-        id: player.id as `0x${string}`,
-      };
-    } catch (error) {
-      console.log(error);
-    }
-
-    return undefined;
+  const getPlayer = async (playerId?: zeroXaddress): Promise<Player | undefined> => {
+    if (!playerId || !marketContract) return undefined;
+    const player = await marketContract.getPlayer(playerId);
+    return toPlayer(player);
   };
 
-  const getMarketStatus = (values: PromptWarsMarketContractValues): PromptWarsMarketContractStatus => {
-    if (!values) {
-      return PromptWarsMarketContractStatus.LOADING;
-    }
-
-    const isOver = !values?.isBeforeMarketEnds;
-
-    if (values?.isBeforeMarketEnds) {
-      return PromptWarsMarketContractStatus.OPEN;
-    }
-
-    if (isOver && values.isResolved) {
-      return PromptWarsMarketContractStatus.RESOLVED;
-    }
-
-    if (isOver && !values.isRevealWindowExpired) {
-      return PromptWarsMarketContractStatus.REVEALING;
-    }
-
-    if (isOver && !values.isResolutionWindowExpired) {
-      return PromptWarsMarketContractStatus.RESOLVING;
-    }
-
-    if (isOver && values.isExpiredUnresolved) {
-      return PromptWarsMarketContractStatus.UNRESOLVED;
-    }
-
-    return PromptWarsMarketContractStatus.CLOSED;
-  };
-
-  const fetchMarketContractValues = async () => {
+  const fetchMarketContractValues = useCallback(async () => {
     setActions((prev) => ({
       ...prev,
       fetchMarketContractValues: {
@@ -144,58 +98,29 @@ export const PromptWarsMarketContractContextController = ({
     }));
 
     try {
-      const contract = getContract({
-        address: marketId as Address,
-        abi: Market__factory.abi,
-      });
+      const values = await marketContract.hydrateValues(address);
 
-      const [
-        market,
-        resolution,
-        fees,
-        management,
-        collateralToken,
-        isResolved,
-        isRevealWindowExpired,
-        isResolutionWindowExpired,
-        isExpiredUnresolved,
-        isBeforeMarketEnds,
-        playersCount,
-        currentPlayer,
-      ] = await Promise.all([
-        contract.read.get_market_data(),
-        contract.read.get_resolution_data(),
-        contract.read.get_fees_data(),
-        contract.read.get_management_data(),
-        contract.read.get_collateral_token_data(),
-        contract.read.is_resolved(),
-        contract.read.is_reveal_window_expired(),
-        contract.read.is_resolution_window_expired(),
-        contract.read.is_expired_unresolved(),
-        contract.read.is_before_market_ends(),
-        contract.read.get_players_count(),
-        getPlayer(address),
-      ]);
-
-      const values: PromptWarsMarketContractValues = {
-        market,
-        resolution,
-        fees,
-        management,
-        collateralToken,
-        isResolved,
-        isRevealWindowExpired,
-        isResolutionWindowExpired,
-        isExpiredUnresolved,
-        isBeforeMarketEnds,
-        playersCount: currency.convert.toSafeInt(playersCount),
-        currentPlayer,
-        status: PromptWarsMarketContractStatus.LOADING,
+      const mappedValues: PromptWarsMarketContractValues = {
+        market: {
+          imageUri: values.market.imageUri,
+          startsAt: values.market.startsAt,
+          endsAt: values.market.endsAt,
+        },
+        resolution: values.resolution,
+        fees: values.fees,
+        management: values.management,
+        collateralToken: values.collateralToken,
+        isResolved: values.isResolved,
+        isRevealWindowExpired: values.isRevealWindowExpired,
+        isResolutionWindowExpired: values.isResolutionWindowExpired,
+        isExpiredUnresolved: values.isExpiredUnresolved,
+        isBeforeMarketEnds: values.isBeforeMarketEnds,
+        playersCount: values.playersCount,
+        currentPlayer: toPlayer(values.currentPlayer),
+        status: toMarketStatus(values.status),
       };
 
-      const status = getMarketStatus(values);
-
-      setMarketContractValues({ ...values, status });
+      setMarketContractValues(mappedValues);
     } catch (error) {
       console.log(error);
 
@@ -213,7 +138,31 @@ export const PromptWarsMarketContractContextController = ({
         isLoading: false,
       },
     }));
-  };
+  }, [address]);
+
+  useEffect(() => {
+    const init = async () => {
+      try {
+        const provider = new ethers.JsonRpcProvider(
+          process.env.NEXT_PUBLIC_RPC_URL || "https://eth-sepolia.g.alchemy.com/v2/demo"
+        );
+
+        const signer = isConnected ? (window as any).ethereum : undefined;
+        const ethersProvider = signer ? new ethers.BrowserProvider(signer) : provider;
+        const ethersSigner = signer ? await (ethersProvider as ethers.BrowserProvider).getSigner() : undefined;
+
+        marketContract = ethersSigner
+          ? await EvmMarketContract.loadFromWalletConnection(ethersSigner, marketId)
+          : await EvmMarketContract.loadFromGuestConnection(provider, marketId);
+
+        fetchMarketContractValues();
+      } catch (error) {
+        console.error("Failed to initialize EVM market contract:", error);
+      }
+    };
+
+    init();
+  }, [marketId, isConnected]);
 
   const sell = async () => {
     try {
@@ -227,6 +176,8 @@ export const PromptWarsMarketContractContextController = ({
         title: "Success",
         children: <Typography.Text>Check your new wallet balance.</Typography.Text>,
       });
+
+      fetchMarketContractValues();
     } catch {
       toast.trigger({
         variant: "error",
@@ -257,17 +208,11 @@ export const PromptWarsMarketContractContextController = ({
 
       const amount = marketContractValues.fees.price.toString();
 
-      await writeContract({
-        address: marketId as Address,
-        abi: Market__factory.abi,
-        functionName: "register",
-        args: [prompt],
-      });
+      await marketContract.register(prompt);
 
       setActions((prev) => ({
         ...prev,
         ftTransferCall: {
-          ...prev.ftTransferCall,
           isLoading: false,
           success: true,
         },
@@ -291,9 +236,8 @@ export const PromptWarsMarketContractContextController = ({
       setActions((prev) => ({
         ...prev,
         ftTransferCall: {
-          ...prev.ftTransferCall,
           isLoading: false,
-          success: true,
+          success: false,
         },
       }));
     }
@@ -335,8 +279,8 @@ export const PromptWarsMarketContractContextController = ({
   };
 
   const props: PromptWarsMarketContractContextType = {
-    deploy,
-    connect,
+    deploy: async () => { throw new Error("Not implemented for EVM"); },
+    connect: async () => { throw new Error("Not implemented for EVM"); },
     fetchMarketContractValues,
     sell,
     ftTransferCall,
