@@ -1,7 +1,7 @@
 import { ReactNode } from "react";
 import { Signer, ethers } from "ethers";
 
-import { Market } from "providers/evm/contracts/prompt-wars";
+import { EvmPromptWarsMarketContractValues, Market } from "providers/evm/contracts/prompt-wars";
 
 type AccountId = string;
 export type zeroXaddress = `0x${string}`;
@@ -12,18 +12,7 @@ export type PromptWarsMarketContractContextControllerProps = {
   children: ReactNode;
 };
 
-export type PromptWarsMarketContractValues = {
-  market: Market.MarketDataStruct;
-  resolution: Market.ResolutionStruct;
-  fees: Market.FeesStruct;
-  management: Market.ManagementStruct;
-  collateralToken: Market.CollateralTokenStruct;
-  isResolved: boolean;
-  isRevealWindowExpired: boolean;
-  isResolutionWindowExpired: boolean;
-  isExpiredUnresolved: boolean;
-  isBeforeMarketEnds: boolean;
-  playersCount: number;
+export type PromptWarsMarketContractValues = Omit<EvmPromptWarsMarketContractValues, "status" | "currentPlayer"> & {
   status: PromptWarsMarketContractStatus;
   currentPlayer?: Player;
 };
