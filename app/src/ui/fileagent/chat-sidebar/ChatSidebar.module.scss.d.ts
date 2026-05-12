@@ -1,5 +1,9 @@
 export type Styles = {
   "chat-sidebar": string;
+  "chat-sidebar__empty-state": string;
+  "chat-sidebar__extraction--item": string;
+  "chat-sidebar__extraction--item-options": string;
+  "chat-sidebar__extractions": string;
   "chat-sidebar__file--item": string;
   "chat-sidebar__file--item-options": string;
   "chat-sidebar__files": string;

@@ -55,12 +55,18 @@
     }
   }
 
-  &__files {
+  &__empty-state {
+    padding: $space-xs $space-default;
+  }
+
+  &__files,
+  &__extractions {
     max-height: 240px;
     overflow-y: scroll;
   }
 
-  &__file {
+  &__file,
+  &__extraction {
     &--item {
       padding: $space-xs $space-default;
 
