@@ -2,10 +2,10 @@ import React, { useState } from "react";
 import { Signer, ethers } from "ethers";
 import { useAccount, Address } from "wagmi";
 import { useRouter } from "next/router";
-import { getContract, writeContract } from "@wagmi/core";
 
-import { Market, Market__factory } from "providers/evm/contracts/prompt-wars";
+import { EvmPromptWarsMarketContract, Market, Market__factory } from "providers/evm/contracts/prompt-wars";
 import { useRoutes } from "hooks/useRoutes/useRoutes";
+
 import { useToastContext } from "hooks/useToastContext/useToastContext";
 import { Typography } from "ui/typography/Typography";
 import currency from "providers/currency";
@@ -43,7 +43,7 @@ const connect = async (address: string, provider: ethers.Signer | ethers.Provide
   return contract;
 };
 
-let marketContract: Market;
+let marketContract: EvmPromptWarsMarketContract;
 
 export const PromptWarsMarketContractContextController = ({
   marketId,
@@ -87,12 +87,8 @@ export const PromptWarsMarketContractContextController = ({
     }
 
     try {
-      const contract = getContract({
-        address: marketId as Address,
-        abi: Market__factory.abi,
-      });
-
-      const player = await contract.read.get_player([playerId as Address]);
+      const contract = await EvmPromptWarsMarketContract.loadFromGuestConnection(marketId as Address);
+      const player = await contract.get_player(playerId as Address);
 
       return {
         ...player,
@@ -144,52 +140,13 @@ export const PromptWarsMarketContractContextController = ({
     }));
 
     try {
-      const contract = getContract({
-        address: marketId as Address,
-        abi: Market__factory.abi,
-      });
+      marketContract = await EvmPromptWarsMarketContract.loadFromGuestConnection(marketId as Address);
 
-      const [
-        market,
-        resolution,
-        fees,
-        management,
-        collateralToken,
-        isResolved,
-        isRevealWindowExpired,
-        isResolutionWindowExpired,
-        isExpiredUnresolved,
-        isBeforeMarketEnds,
-        playersCount,
-        currentPlayer,
-      ] = await Promise.all([
-        contract.read.get_market_data(),
-        contract.read.get_resolution_data(),
-        contract.read.get_fees_data(),
-        contract.read.get_management_data(),
-        contract.read.get_collateral_token_data(),
-        contract.read.is_resolved(),
-        contract.read.is_reveal_window_expired(),
-        contract.read.is_resolution_window_expired(),
-        contract.read.is_expired_unresolved(),
-        contract.read.is_before_market_ends(),
-        contract.read.get_players_count(),
-        getPlayer(address),
-      ]);
+      const hydratedValues = await marketContract.hydrateValues(address);
 
       const values: PromptWarsMarketContractValues = {
-        market,
-        resolution,
-        fees,
-        management,
-        collateralToken,
-        isResolved,
-        isRevealWindowExpired,
-        isResolutionWindowExpired,
-        isExpiredUnresolved,
-        isBeforeMarketEnds,
-        playersCount: currency.convert.toSafeInt(playersCount),
-        currentPlayer,
+        ...hydratedValues,
+        playersCount: currency.convert.toSafeInt(hydratedValues.playersCount),
         status: PromptWarsMarketContractStatus.LOADING,
       };
 
@@ -219,6 +176,7 @@ export const PromptWarsMarketContractContextController = ({
     try {
       assertWalletConnection();
 
+      marketContract = await EvmPromptWarsMarketContract.loadFromWalletConnection(marketId as Address);
       await marketContract.sell();
 
       toast.trigger({
@@ -255,13 +213,20 @@ export const PromptWarsMarketContractContextController = ({
         },
       }));
 
-      const amount = marketContractValues.fees.price.toString();
+      const price = BigInt(marketContractValues.fees.price.toString());
+      const collateralTokenAddress = marketContractValues.collateralToken.id as Address;
+      const amount = price.toString();
 
-      await writeContract({
-        address: marketId as Address,
-        abi: Market__factory.abi,
-        functionName: "register",
-        args: [prompt],
+      if (!address) {
+        throw new Error("ERR_PROMPT_MARKET_CONTRACT_INVALID_WALLET_ADDRESS");
+      }
+
+      marketContract = await EvmPromptWarsMarketContract.loadFromWalletConnection(marketId as Address);
+      await marketContract.registerWithAllowance({
+        owner: address,
+        collateralTokenAddress,
+        prompt,
+        price,
       });
 
       setActions((prev) => ({
@@ -293,7 +258,7 @@ export const PromptWarsMarketContractContextController = ({
         ftTransferCall: {
           ...prev.ftTransferCall,
           isLoading: false,
-          success: true,
+          success: false,
         },
       }));
     }

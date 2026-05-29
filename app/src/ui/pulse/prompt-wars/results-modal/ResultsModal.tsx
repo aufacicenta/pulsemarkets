@@ -6,12 +6,45 @@ import { Typography } from "ui/typography/Typography";
 import { Grid } from "ui/grid/Grid";
 import { Card } from "ui/card/Card";
 import ipfs from "providers/ipfs";
-import { OutcomeId } from "providers/near/contracts/prompt-wars/prompt-wars.types";
 import { Icon } from "ui/icon/Icon";
 import { useEVMPromptWarsMarketContractContext } from "context/evm/prompt-wars-market-contract/useEVMPromptWarsMarketContractContext";
+import { Player } from "context/evm/prompt-wars-market-contract/PromptWarsMarketContractContext.types";
 
 import styles from "./ResultsModal.module.scss";
 import { ResultsModalOutcomeToken, ResultsModalProps } from "./ResultsModal.types";
+
+const parsePrompt = (prompt?: string) => {
+  if (!prompt) {
+    return { prompt: "Loading" };
+  }
+
+  try {
+    const parsed = JSON.parse(prompt);
+
+    return {
+      prompt: parsed.value || prompt,
+      negativePrompt: parsed.negative_prompt,
+    };
+  } catch {
+    return { prompt };
+  }
+};
+
+const playerToOutcomeToken = (player?: Player): ResultsModalOutcomeToken | undefined => {
+  if (!player) {
+    return undefined;
+  }
+
+  const parsedPrompt = parsePrompt(player.prompt);
+
+  return {
+    outcomeId: player.id,
+    outputImgUrl: player.outputImgUri ? ipfs.asHttpsURL(player.outputImgUri) : "/shared/loading-spinner.gif",
+    prompt: parsedPrompt.prompt,
+    negativePrompt: parsedPrompt.negativePrompt,
+    result: player.result || "TBD",
+  };
+};
 
 export const ResultsModal: React.FC<ResultsModalProps> = ({ onClose, className, marketContractValues }) => {
   const [outcomeToken, setOutcomeToken] = useState<ResultsModalOutcomeToken | undefined>();
@@ -19,49 +52,26 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({ onClose, className, 
 
   const contract = useEVMPromptWarsMarketContractContext();
 
-  const { resolution, market, isResolved } = marketContractValues;
-
-  const getOutcomeToken = async (outcome_id: OutcomeId) => {
-    const ot = await contract.getOutcomeToken({ outcome_id });
-
-    if (!ot) {
-      return;
-    }
-
-    setOutcomeToken({
-      outcomeId: ot.outcome_id,
-      outputImgUrl: ipfs.asHttpsURL(ot.output_img_uri!),
-      prompt: JSON.parse(ot.prompt).value,
-      negativePrompt: JSON.parse(ot.prompt).negative_prompt,
-      result: ot.result!,
-    });
-  };
-
-  const getWinnerOutcomeToken = async () => {
-    const ot = await contract.getOutcomeToken({ outcome_id: resolution.result! });
-
-    if (!ot) {
-      return;
-    }
-
-    setWinnerOutcomeToken({
-      outcomeId: ot.outcome_id,
-      outputImgUrl: ipfs.asHttpsURL(ot.output_img_uri!),
-      prompt: JSON.parse(ot.prompt).value,
-      negativePrompt: JSON.parse(ot.prompt).negative_prompt,
-      result: ot.result!,
-    });
-  };
+  const { resolution, market, isResolved, currentPlayer } = marketContractValues;
+  const winnerPlayerId = resolution.playerId as `0x${string}` | undefined;
 
   useEffect(() => {
-    if (!isResolved) {
-      getOutcomeToken(outcomeIds[0]);
+    const loadResults = async () => {
+      const currentOutcomeToken = playerToOutcomeToken(currentPlayer);
+      setOutcomeToken(currentOutcomeToken);
 
-      return;
-    }
+      if (!isResolved || !winnerPlayerId) {
+        return;
+      }
 
-    getWinnerOutcomeToken();
-    getOutcomeToken(resolution.result!);
+      const winnerPlayer = await contract.getPlayer(winnerPlayerId);
+      const winnerOutcome = playerToOutcomeToken(winnerPlayer);
+
+      setWinnerOutcomeToken(winnerOutcome);
+      setOutcomeToken(winnerOutcome || currentOutcomeToken);
+    };
+
+    loadResults();
   }, []);
 
   return (
@@ -79,9 +89,9 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({ onClose, className, 
         <Typography.Text flat>
           Winner:{" "}
           <>
-            {resolution?.playerId ? (
+            {winnerPlayerId ? (
               <>
-                {resolution?.playerId}, {winnerOutcomeToken?.result}
+                {winnerPlayerId}, {winnerOutcomeToken?.result || "Loading"}
               </>
             ) : (
               "TBD"
@@ -102,30 +112,32 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({ onClose, className, 
             <Card>
               <Card.Content className={styles["results-modal__img-col--content"]}>
                 <div className={styles["results-modal__outcome-ids-list"]}>
-                  {outcomeIds.map((outcomeId) => (
-                    <div
-                      key={outcomeId}
-                      className={styles["results-modal__outcome-ids-list--item"]}
-                      onClick={() => getOutcomeToken(outcomeId)}
-                      onKeyPress={() => undefined}
-                      role="button"
-                      tabIndex={0}
-                    >
-                      <div className={styles["results-modal__outcome-ids-list--item-left"]}>
-                        <Typography.Description
-                          flat
-                          className={clsx({
-                            [styles["results-modal__outcome-ids-list--item-winner"]]: outcomeId === resolution.result,
-                          })}
-                        >
-                          {outcomeId === resolution.result && <Icon name="icon-medal-first" />} {outcomeId}
-                        </Typography.Description>
+                  {[currentPlayer?.id, winnerPlayerId]
+                    .filter((playerId, index, playerIds): playerId is string => Boolean(playerId) && playerIds.indexOf(playerId) === index)
+                    .map((playerId) => (
+                      <div
+                        key={playerId}
+                        className={styles["results-modal__outcome-ids-list--item"]}
+                        onClick={() => undefined}
+                        onKeyPress={() => undefined}
+                        role="button"
+                        tabIndex={0}
+                      >
+                        <div className={styles["results-modal__outcome-ids-list--item-left"]}>
+                          <Typography.Description
+                            flat
+                            className={clsx({
+                              [styles["results-modal__outcome-ids-list--item-winner"]]: playerId === winnerPlayerId,
+                            })}
+                          >
+                            {playerId === winnerPlayerId && <Icon name="icon-medal-first" />} {playerId}
+                          </Typography.Description>
+                        </div>
+                        <div className={styles["results-modal__outcome-ids-list--item-right"]}>
+                          <Icon name="icon-chevron-right" />
+                        </div>
                       </div>
-                      <div className={styles["results-modal__outcome-ids-list--item-right"]}>
-                        <Icon name="icon-chevron-right" />
-                      </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               </Card.Content>
             </Card>
